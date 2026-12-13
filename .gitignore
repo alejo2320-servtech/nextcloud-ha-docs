@@ -1,0 +1,31 @@
+# --- Seguridad: NUNCA subir secretos, llaves ni certificados reales ---
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+.env
+.env.*
+!*example*
+!*template*
+
+# --- Backups, dumps de BD y datos reales ---
+*.sql
+*.dump
+*.bak
+*.tar.gz
+*.tgz
+*.zip
+
+# --- Logs y archivos temporales ---
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+
+# --- Sistema operativo y editores ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
