@@ -1,0 +1,88 @@
+flowchart TB
+    Users(["Clientes / Internet"])
+
+    subgraph VLAN_PROD["VLAN Prod - DMZ (10.10.10.0/24)"]
+        VIP_PROD(("VIP-PROD\n10.10.10.10\nKeepalived VRRP"))
+        APN1["APN1 - Apache Proxy 1\n(10.10.10.11 - Master)"]
+        APN2["APN2 - Apache Proxy 2\n(10.10.10.12 - Backup)"]
+    end
+
+    subgraph VLAN_SI["VLAN SI - Servicios Internos (10.10.20.0/24)"]
+        subgraph APP_CLUSTER["Capa Aplicacion Nextcloud (Codigo Local Sincronizado)"]
+            ARRN1["ARRN1 - Apache Nextcloud 1\n(10.10.20.11)"]
+            ARRN2["ARRN2 - Apache Nextcloud 2\n(10.10.20.12)"]
+            NC["NC - Repositorio / Deploy Origen\n(10.10.20.15 - rsync/CI)"]
+        end
+
+        subgraph REDIS_HA["Redis HA + Sentinel (Quorum 3)"]
+            RSM[("RSM - Redis Master + Sentinel 1\n(10.10.20.21)")]
+            RSN1[("RSN1 - Redis Replica + Sentinel 2\n(10.10.20.22)")]
+            RSN2[("RSN2 - Redis Replica + Sentinel 3\n(10.10.20.23)")]
+        end
+
+        subgraph COLLABORA_HA["Collabora Online HA (WOPISrc Sticky)"]
+            CN1["CN1 - Collabora Node 1\n(10.10.20.31)"]
+            CN2["CN2 - Collabora Node 2\n(10.10.20.32)"]
+        end
+
+        ACG["ACG - Galera Arbitrator\n(10.10.20.40 - garbd)"]
+    end
+
+    subgraph VLAN_STORAGE["VLAN Storage - Empresarial Dual-Controller (10.10.40.0/24)"]
+        SDU_VIP(("SDU-VIP / Multipath\n10.10.40.10\nLACP + NFSv4 / S3"))
+        SDU_A["SDU Controller A\n(Active)"]
+        SDU_B["SDU Controller B\n(Active / Standby)"]
+        SDU_POOL[("Disk Pool Empresarial\nRAID-Z / Dual-Parity + Snapshots")]
+    end
+
+    subgraph VLAN_DB["VLAN DB (10.10.30.0/24)"]
+        VIP_DB(("VIP-DB\n10.10.30.10\nKeepalived VRRP"))
+        HPN1["HPN1 - HAProxy 1\n(10.10.30.11 - Master)"]
+        HPN2["HPN2 - HAProxy 2\n(10.10.30.12 - Backup)"]
+        GN1[("GN1 - MariaDB Galera 1\n(10.10.30.21 - Primary)")]
+        GN2[("GN2 - MariaDB Galera 2\n(10.10.30.22 - Backup)")]
+    end
+
+    %% Edge Layer
+    Users -->|"HTTPS 443"| VIP_PROD
+    VIP_PROD --> APN1
+    VIP_PROD -.->|"Failover VRRP"| APN2
+    APN1 <-.->|"VRRP Proto 112"| APN2
+
+    %% Proxy to App & Collabora HA
+    APN1 -->|"Round-Robin HTTP/80"| ARRN1
+    APN1 -->|"Round-Robin HTTP/80"| ARRN2
+    APN1 -->|"WOPISrc LB 9980"| CN1
+    APN1 -->|"WOPISrc LB 9980"| CN2
+    CN1 -.->|"WOPI Callback 443"| VIP_PROD
+    CN2 -.->|"WOPI Callback 443"| VIP_PROD
+
+    %% Code Deployment Sync
+    NC -.->|"Deploy / Sync SSH 22"| ARRN1
+    NC -.->|"Deploy / Sync SSH 22"| ARRN2
+
+    %% Storage Dual-Controller
+    ARRN1 -->|"NFSv4 2049 / S3 443"| SDU_VIP
+    ARRN2 -->|"NFSv4 2049 / S3 443"| SDU_VIP
+    SDU_VIP --> SDU_A
+    SDU_VIP --> SDU_B
+    SDU_A <==>|"Cache Mirror / Backplane"| SDU_B
+    SDU_A --> SDU_POOL
+    SDU_B --> SDU_POOL
+
+    %% Redis Sentinel HA
+    ARRN1 -->|"Redis 6379 / Sentinel 26379"| RSM
+    ARRN2 -->|"Redis 6379 / Sentinel 26379"| RSM
+    RSM <==>|"Replicacion 6379 / Sentinel 26379"| RSN1
+    RSM <==>|"Replicacion 6379 / Sentinel 26379"| RSN2
+    RSN1 <-.->|"Quorum 26379"| RSN2
+
+    %% Database Layer
+    VIP_DB --> HPN1
+    VIP_DB -.->|"Failover VRRP"| HPN2
+    HPN1 <-.->|"VRRP Proto 112"| HPN2
+    HPN1 -->|"Primary 3306"| GN1
+    HPN1 -.->|"Backup 3306"| GN2
+    GN1 <==>|"Galera Sync 4567/4568/4444"| GN2
+    ACG <-.->|"Quorum 4567"| GN1
+    ACG <-.->|"Quorum 4567"| GN2
